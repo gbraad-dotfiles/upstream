@@ -1,0 +1,215 @@
+ARG BASE_IMAGE="debian"
+ARG BASE_VERSION="trixie"
+
+FROM ${BASE_IMAGE}:${BASE_VERSION}
+
+ARG BASE_IMAGE
+ARG BASE_VERSION
+
+LABEL org.opencontainers.image.source = "https://github.com/gbraad-dotfiles/upstream"
+
+ARG USER="gbraad"
+ARG HOMEBASE="/home"
+ARG USERHOME="${HOMEBASE}/${USER}"
+ARG ROOTHOME="/root"
+ARG ARCH="amd64"
+ARG TAILREMOTE_VERSION="2.5.1"
+
+USER root
+
+RUN apt-get update \
+    && apt-get install -y \
+        systemd \
+        init \
+        sudo \
+        git \
+        curl \
+        ca-certificates \
+    && apt-get install -y \
+        ansible \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -l -u 1000 -G sudo -md ${USERHOME} -p ${USER} ${USER} \
+    && sed -i.bkp -e '/Defaults\tuse_pty/d' -e 's/%sudo\s\+ALL=(ALL\(:ALL\)\?)\s\+ALL/%sudo ALL=NOPASSWD:ALL/g' /etc/sudoers
+
+USER ${USER}
+
+RUN git clone https://github.com/gbraad-dotfiles/upstream.git ${USERHOME}/.dotfiles --depth 2 \
+    && cd ${USERHOME}/.dotfiles \
+    && bash ./install.sh
+
+# public keys for SSH login
+RUN mkdir -p ${USERHOME}/.ssh/ \
+    && curl https://github.com/${USER}.keys | tee -a ${USERHOME}/.ssh/authorized_keys \
+    && curl https://dotfiles.gbraad.nl/public.keys | tee -a ${USERHOME}/.ssh/authorized_keys
+
+USER root
+
+RUN git clone https://github.com/gbraad-dotfiles/upstream.git ${ROOTHOME}/.dotfiles --depth 2 \
+    && mkdir -p ${ROOTHOME}/.config \
+    && cd ${ROOTHOME}/.dotfiles \
+    && . ./dotfiles.sh \
+    && stow config \
+    && dotfiles restow
+
+RUN chsh -s /usr/bin/zsh ${USER} \
+    && chsh -s /usr/bin/zsh
+
+# install tailscale (or use https://github.com/spotsnel/tailscale-systemd/)
+RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/${BASE_VERSION}.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+    && curl -fsSL https://pkgs.tailscale.com/stable/debian/${BASE_VERSION}.tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list \
+    && apt-get update \
+    && apt-get install -y \
+        tailscale \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/run/tailscale /var/cache/tailscale /var/lib/tailscale
+
+# restore cloudflared install
+RUN curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${ARCH}.deb -o /tmp/cloudflared.deb \
+    && apt-get install -y \
+        /tmp/cloudflared.deb \
+    && rm -f /tmp/cloudflared.deb \
+    && rm -rf /var/lib/apt/lists/*
+
+# Generic Wayland desktop (wlroots/Sway) with portal + PipeWire for TailRemote
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        dbus-daemon \
+        dbus-user-session \
+        fonts-dejavu-core \
+        foot \
+        grim \
+        libei1 \
+        pipewire \
+        pipewire-pulse \
+        polkitd \
+        sway \
+        swaybg \
+        waybar \
+        wireplumber \
+        wl-clipboard \
+        wofi \
+        xdg-desktop-portal \
+        xdg-desktop-portal-wlr \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install TailRemote host and verify the release checksum
+RUN set -eux; \
+    case "${ARCH}" in \
+        amd64|x86_64) deb_arch=amd64 ;; \
+        arm64|aarch64) deb_arch=arm64 ;; \
+        *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
+    esac; \
+    deb="tailremote_${TAILREMOTE_VERSION}_${deb_arch}.deb"; \
+    base="https://github.com/LewisOrton/tailremote/releases/download/v${TAILREMOTE_VERSION}"; \
+    curl -4 -fsSL --connect-timeout 15 --retry 4 --retry-all-errors --retry-delay 2 \
+        "${base}/${deb}" -o "/tmp/${deb}"; \
+    curl -4 -fsSL --connect-timeout 15 --retry 4 --retry-all-errors --retry-delay 2 \
+        "${base}/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt; \
+    expected=$(awk -v f="${deb}" '$2 == f {print $1}' /tmp/SHA256SUMS.txt); \
+    test -n "${expected}"; \
+    echo "${expected}  /tmp/${deb}" | sha256sum -c -; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "/tmp/${deb}"; \
+    rm -rf /var/lib/apt/lists/* "/tmp/${deb}" /tmp/SHA256SUMS.txt
+
+# Sway desktop configuration for the user
+RUN mkdir -p ${USERHOME}/.config/sway \
+    && cp /etc/sway/config ${USERHOME}/.config/sway/config \
+    && sed -i -E 's|^set \$term .*|set $term foot|' ${USERHOME}/.config/sway/config \
+    && printf '%s\n' \
+        '' \
+        '# Container desktop defaults' \
+        'output * mode 1280x720 bg #1e1e2e solid_color' \
+        'exec_always waybar' \
+        'exec foot' \
+        >> ${USERHOME}/.config/sway/config \
+    && chown -R ${USER}:users ${USERHOME}/.config
+
+# Headless-friendly Wayland session launcher (Sway + PipeWire + portals + TailRemote)
+RUN cat > /usr/local/bin/wayland-session <<'EOF'
+#!/bin/sh
+set -eu
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "${XDG_RUNTIME_DIR}"
+chmod 700 "${XDG_RUNTIME_DIR}"
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    exec dbus-run-session -- "$0" "$@"
+fi
+
+export WLR_BACKENDS="${WLR_BACKENDS:-headless}"
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_LIBINPUT_NO_DEVICES="${WLR_LIBINPUT_NO_DEVICES:-1}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-sway}"
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=sway
+unset WAYLAND_DISPLAY DISPLAY 2>/dev/null || true
+
+LOG_DIR="${XDG_RUNTIME_DIR}/wayland-session"
+mkdir -p "${LOG_DIR}"
+
+pipewire >"${LOG_DIR}/pipewire.log" 2>&1 &
+wireplumber >"${LOG_DIR}/wireplumber.log" 2>&1 &
+sleep 1
+
+sway --unsupported-gpu >"${LOG_DIR}/sway.log" 2>&1 &
+SWAY_PID=$!
+
+i=0
+while [ -z "${WAYLAND_DISPLAY:-}" ] && [ "${i}" -lt 100 ]; do
+    for sock in "${XDG_RUNTIME_DIR}"/wayland-*.socket; do
+        if [ -S "${sock}" ]; then
+            WAYLAND_DISPLAY="$(basename "${sock}" .socket)"
+            break
+        fi
+    done
+    i=$((i + 1))
+    sleep 0.1
+done
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "Wayland session did not create a socket" >&2
+    cat "${LOG_DIR}/sway.log" >&2 || true
+    exit 1
+fi
+export WAYLAND_DISPLAY
+
+xdg-desktop-portal >"${LOG_DIR}/xdg-desktop-portal.log" 2>&1 &
+xdg-desktop-portal-wlr >"${LOG_DIR}/xdg-desktop-portal-wlr.log" 2>&1 &
+sleep 1
+
+/usr/bin/tailremote up --web-dir /usr/share/tailremote/web "$@" >"${LOG_DIR}/tailremote.log" 2>&1 &
+TAILREMOTE_PID=$!
+
+trap 'kill "${TAILREMOTE_PID}" "${SWAY_PID}" 2>/dev/null || true' TERM INT
+
+wait "${SWAY_PID}"
+EOF
+RUN chmod +x /usr/local/bin/wayland-session
+
+# Start the desktop session automatically when systemd boots the container
+RUN cat > /etc/systemd/system/wayland-session.service <<'EOF'
+[Unit]
+Description=Wayland desktop session (Sway) with TailRemote
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -o gbraad -g users -m 0700 /run/user/1000
+ExecStart=/usr/bin/runuser -u gbraad -- env HOME=/home/gbraad XDG_RUNTIME_DIR=/run/user/1000 /usr/local/bin/wayland-session
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
+    && ln -sf /etc/systemd/system/wayland-session.service /etc/systemd/system/multi-user.target.wants/wayland-session.service
+
+# enable linger for the user (loginctl won't work without systemd running)
+RUN mkdir -p /var/lib/systemd/linger \
+    && touch /var/lib/systemd/linger/${USER}
+
+# Enable systemd
+ENTRYPOINT [ "/sbin/init" ]

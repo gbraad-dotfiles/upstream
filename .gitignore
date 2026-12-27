@@ -5,3 +5,6 @@ config/.env
 .zcompdump*
 output-*
 lazy-lock.json
+
+# machine-local npm auth token, written by npm login
+npm/.npmrc

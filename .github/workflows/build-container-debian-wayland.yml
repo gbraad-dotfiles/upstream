@@ -1,0 +1,17 @@
+name: Build and Push Debian Wayland container
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "main"
+  pull_request: {}
+
+
+jobs:
+  build-and-push:
+    name: Build and push - Debian Wayland
+    uses: ./.github/workflows/reusable-build-and-push-containers.yml
+    with:
+      container_name: "debian-wayland"
+    secrets: inherit

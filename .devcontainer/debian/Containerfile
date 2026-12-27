@@ -1,5 +1,5 @@
 ARG BASE_IMAGE="debian"
-ARG BASE_VERSION="bookworm"
+ARG BASE_VERSION="trixie"
 
 FROM ${BASE_IMAGE}:${BASE_VERSION}
 
@@ -51,8 +51,8 @@ RUN chsh -s /usr/bin/zsh ${USER} \
     && chsh -s /usr/bin/zsh
 
 # install tailscale (or use https://github.com/spotsnel/tailscale-systemd/)
-RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
-    && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list \
+RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+    && curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list \
     && apt update \
     && apt install -y \
         tailscale \

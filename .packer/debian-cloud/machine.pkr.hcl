@@ -10,7 +10,7 @@ packer {
 source "qemu" "debian" {
   accelerator       = "kvm"
   disk_image        = true
-  iso_url           = "https://cloud.debian.org/images/cloud/bookworm/20250814-2204/debian-12-generic-amd64-20250814-2204.qcow2"
+  iso_url           = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-generic-amd64-20261217-2695.qcow2"
   iso_checksum      = "sha256:1830fe2391308aa13008d196f2125570ad3fb03c5ca3585848b2f8361e877d7d"
   output_directory  = "output-debian"
   format            = "qcow2"

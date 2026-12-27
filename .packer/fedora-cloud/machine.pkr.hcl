@@ -10,7 +10,7 @@ packer {
 source "qemu" "fedora" {
   accelerator       = "kvm"
   disk_image        = true
-  iso_url           = "https://download.fedoraproject.org/pub/fedora/linux/releases/42/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-42-1.1.x86_64.qcow2"
+  iso_url           = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"
   iso_checksum      = "sha256:e401a4db2e5e04d1967b6729774faa96da629bcf3ba90b67d8d9cce9906bec0f"
   output_directory  = "output-fedora"
   format            = "qcow2"

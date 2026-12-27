@@ -1,0 +1,49 @@
+name: tailremote-debian-wayland
+run-name: TailRemote desktop with Debian Wayland container
+
+on:
+  workflow_dispatch:
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+
+    container:
+      image: ghcr.io/gbraad-dotfiles/debian-wayland:latest
+      options: --privileged
+
+    steps:
+      - name: Tailscale Action
+        uses: gbraad-actions/start-tailscale@v1
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          args: --ssh --accept-dns=false --operator=gbraad --hostname=tailremote-debian-wayland
+
+      - name: Start Wayland desktop with TailRemote
+        run: |
+          install -d -o gbraad -g users -m 0700 /run/user/1000
+          nohup runuser -u gbraad -- env HOME=/home/gbraad XDG_RUNTIME_DIR=/run/user/1000 \
+            /usr/local/bin/wayland-session >/tmp/wayland-session.log 2>&1 &
+          echo $! > /tmp/wayland-session.pid
+          for i in $(seq 1 60); do
+            status=$(runuser -u gbraad -- env HOME=/home/gbraad XDG_RUNTIME_DIR=/run/user/1000 tailremote status 2>/dev/null || true)
+            if echo "${status}" | grep -q 'Status:.*Running'; then
+              break
+            fi
+            sleep 1
+          done
+          echo "--- wayland session ---"
+          cat /tmp/wayland-session.log || true
+
+      - name: Verify desktop and show viewer URL
+        run: |
+          runuser -u gbraad -- env HOME=/home/gbraad XDG_RUNTIME_DIR=/run/user/1000 \
+            tailremote status | tee /tmp/tailremote-status
+          grep -Eq '^Status:[[:space:]]+Running' /tmp/tailremote-status
+          grep -Eq '^Displays:[[:space:]]+[1-9]' /tmp/tailremote-status
+          URL=$(sed -n 's/^URL:[[:space:]]*//p' /tmp/tailremote-status | head -n1)
+          echo "Open TailRemote in your browser: ${URL}"
+          echo "Tailscale host: $(tailscale ip -4)"
+
+      - name: Hang around
+        run: sleep infinity
