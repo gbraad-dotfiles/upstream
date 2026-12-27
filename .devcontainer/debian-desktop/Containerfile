@@ -1,0 +1,147 @@
+ARG BASE_IMAGE="ghcr.io/gbraad-dotfiles/debian"
+ARG BASE_VERSION="trixie"
+
+FROM ${BASE_IMAGE}:${BASE_VERSION}
+
+ARG BASE_IMAGE
+ARG BASE_VERSION
+
+LABEL org.opencontainers.image.source = "https://github.com/gbraad-dotfiles/upstream"
+
+ARG USER="gbraad"
+ARG HOMEBASE="/home"
+ARG USERHOME="${HOMEBASE}/${USER}"
+ARG ARCH="amd64"
+
+USER root
+
+# Generic Wayland desktop (wlroots/Sway) with portal + PipeWire
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        dbus-daemon \
+        dbus-user-session \
+        fonts-dejavu-core \
+        foot \
+        grim \
+        pipewire \
+        pipewire-pulse \
+        polkitd \
+        sway \
+        swaybg \
+        waybar \
+        wireplumber \
+        wl-clipboard \
+        wofi \
+        xdg-desktop-portal \
+        xdg-desktop-portal-wlr \
+    && rm -rf /var/lib/apt/lists/*
+
+# Sway desktop configuration for the user
+RUN mkdir -p ${USERHOME}/.config/sway \
+    && cp /etc/sway/config ${USERHOME}/.config/sway/config \
+    && sed -i -E 's|^set \$term .*|set $term foot|' ${USERHOME}/.config/sway/config \
+    && printf '%s\n' \
+        '' \
+        '# Container desktop defaults' \
+        'output * mode 1280x720 bg #1e1e2e solid_color' \
+        'exec_always waybar' \
+        'exec foot' \
+        >> ${USERHOME}/.config/sway/config \
+    && chown -R ${USER}:users ${USERHOME}/.config
+
+# Headless-friendly Wayland session launcher (Sway + PipeWire + portals)
+RUN cat > /usr/local/bin/wayland-session <<'EOF'
+#!/bin/sh
+set -eu
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "${XDG_RUNTIME_DIR}"
+chmod 700 "${XDG_RUNTIME_DIR}"
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user start dbus.socket >/dev/null 2>&1 || true
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+    else
+        exec dbus-run-session -- "$0" "$@"
+    fi
+fi
+
+export WLR_BACKENDS="${WLR_BACKENDS:-headless}"
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_LIBINPUT_NO_DEVICES="${WLR_LIBINPUT_NO_DEVICES:-1}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-sway}"
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=sway
+unset WAYLAND_DISPLAY DISPLAY 2>/dev/null || true
+
+LOG_DIR="${XDG_RUNTIME_DIR}/wayland-session"
+mkdir -p "${LOG_DIR}"
+
+pipewire >"${LOG_DIR}/pipewire.log" 2>&1 &
+wireplumber >"${LOG_DIR}/wireplumber.log" 2>&1 &
+sleep 1
+
+sway --unsupported-gpu >"${LOG_DIR}/sway.log" 2>&1 &
+SWAY_PID=$!
+
+i=0
+while [ -z "${WAYLAND_DISPLAY:-}" ] && [ "${i}" -lt 100 ]; do
+    for sock in "${XDG_RUNTIME_DIR}"/wayland-*.socket; do
+        if [ -S "${sock}" ]; then
+            WAYLAND_DISPLAY="$(basename "${sock}" .socket)"
+            break
+        fi
+    done
+    i=$((i + 1))
+    sleep 0.1
+done
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "Wayland session did not create a socket" >&2
+    cat "${LOG_DIR}/sway.log" >&2 || true
+    exit 1
+fi
+export WAYLAND_DISPLAY
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user set-environment \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY}" \
+        XDG_CURRENT_DESKTOP=sway \
+        XDG_SESSION_TYPE=wayland >/dev/null 2>&1 || true
+fi
+
+xdg-desktop-portal >"${LOG_DIR}/xdg-desktop-portal.log" 2>&1 &
+xdg-desktop-portal-wlr >"${LOG_DIR}/xdg-desktop-portal-wlr.log" 2>&1 &
+sleep 1
+
+trap 'kill "${SWAY_PID}" 2>/dev/null || true' TERM INT
+
+wait "${SWAY_PID}"
+EOF
+RUN chmod +x /usr/local/bin/wayland-session
+
+# Start the desktop session automatically when systemd boots the container
+RUN cat > /etc/systemd/system/wayland-session.service <<'EOF'
+[Unit]
+Description=Wayland desktop session (Sway)
+After=network.target user@1000.service
+Wants=user@1000.service
+
+[Service]
+Type=simple
+User=gbraad
+Group=users
+Environment=HOME=/home/gbraad
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/usr/local/bin/wayland-session
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
+    && ln -sf /etc/systemd/system/wayland-session.service /etc/systemd/system/multi-user.target.wants/wayland-session.service
+
+# Enable systemd
+ENTRYPOINT [ "/sbin/init" ]

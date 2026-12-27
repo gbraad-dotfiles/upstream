@@ -1,0 +1,66 @@
+name: tailremote-debian-desktop
+run-name: TailRemote desktop with Debian desktop container
+
+on:
+  workflow_dispatch:
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+
+    container:
+      image: ghcr.io/gbraad-dotfiles/debian-desktop:latest
+      options: --privileged
+
+    steps:
+      - name: Tailscale Action
+        uses: gbraad-actions/start-tailscale@v1
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          args: --ssh --accept-dns=false --operator=gbraad --hostname=tailremote-debian-desktop
+
+      - name: Install TailRemote via dotfiles app
+        uses: gbraad-actions/zsh-action@main
+        with:
+          as_user: gbraad
+          run: |
+            export XDG_RUNTIME_DIR=/run/user/1000
+            app tailremote install apt
+            app tailremote install user
+            app tailremote check user
+
+      - name: Wait for Wayland desktop
+        run: |
+          for i in $(seq 1 60); do
+            if ls /run/user/1000/wayland-*.socket >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Wayland desktop session did not start" >&2
+          systemctl status wayland-session.service --no-pager || true
+          exit 1
+
+      - name: Start TailRemote service
+        uses: gbraad-actions/zsh-action@main
+        with:
+          as_user: gbraad
+          run: |
+            export XDG_RUNTIME_DIR=/run/user/1000
+            app tailremote service start
+            for i in $(seq 1 30); do
+              status=$(app tailremote status)
+              if echo "${status}" | grep -q 'Status:.*Running'; then
+                break
+              fi
+              sleep 1
+            done
+            echo "${status}" | tee /tmp/tailremote-status
+            grep -Eq '^Status:[[:space:]]+Running' /tmp/tailremote-status
+            grep -Eq '^Displays:[[:space:]]+[1-9]' /tmp/tailremote-status
+            URL=$(printf '%s\n' "${status}" | sed -n 's/^URL:[[:space:]]*//p' | head -n1)
+            echo "Open TailRemote in your browser: ${URL}"
+            echo "Tailscale host: $(tailscale ip -4)"
+
+      - name: Hang around
+        run: sleep infinity

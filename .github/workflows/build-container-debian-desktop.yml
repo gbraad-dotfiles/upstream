@@ -1,0 +1,19 @@
+name: Build and Push Debian desktop container
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - "Build and Push Debian container"
+    types:
+      - completed
+
+
+jobs:
+  build-and-push:
+    name: Build and push - Debian desktop
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    uses: ./.github/workflows/reusable-build-and-push-containers.yml
+    with:
+      container_name: "debian-desktop"
+    secrets: inherit

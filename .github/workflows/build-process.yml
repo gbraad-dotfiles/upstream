@@ -97,6 +97,21 @@ jobs:
             });     
 
 
+
+  trigger-build-container-debian-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start Debian desktop container build
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'build-container-debian-desktop.yml',
+              ref: context.ref,
+            });
+
   trigger-build-container-ubuntu:
     runs-on: ubuntu-latest
     steps:
